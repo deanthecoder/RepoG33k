@@ -37,7 +37,7 @@ public partial class WorkspaceWindow : Window
     private CodeSmellFinding[] m_reviewFindings = [];
     private Dictionary<string, string> m_reviewContents = new(StringComparer.Ordinal);
     private readonly string[] m_args;
-    private readonly HashSet<string> m_discoveredRepositories = new(RepositoryPathComparer.Instance);
+    private readonly Dictionary<string, LocalRepositoryOption> m_discoveredRepositories = new(RepositoryPathComparer.Instance);
     private readonly Dictionary<string, RepositoryPickerItem> m_repositoryItems = new(RepositoryPathComparer.Instance);
     private readonly HashSet<string> m_statusReads = new(RepositoryPathComparer.Instance);
     private readonly SemaphoreSlim m_statusReadSlots = new(2);
@@ -55,6 +55,7 @@ public partial class WorkspaceWindow : Window
     private bool m_workspaceFormOpen;
     private Action m_dismissWorkspaceForm;
     private CancellationTokenSource m_cancellation;
+    private CancellationTokenSource m_repositoryDiscoveryCancellation;
     private string m_historyRef = "HEAD";
     private IReadOnlyList<DiffLensScope> m_history = [];
     private string m_changeStamp;
@@ -251,9 +252,7 @@ public partial class WorkspaceWindow : Window
             initial ??= RepositoryUtilities.IsGitRepository(Environment.CurrentDirectory) ? Environment.CurrentDirectory : null;
             if (initial != null)
                 await PerformAsync("Opening repository…", () => OpenAsync(initial), cancellable: true);
-            if (!string.IsNullOrWhiteSpace(m_preferences.RepositoryRoot))
-                await DiscoverRepositoriesAsync();
-            UpdateEnabledState();
+            _ = DiscoverRepositoriesAsync();
         };
         Closing += async (_, e) =>
         {
@@ -271,6 +270,7 @@ public partial class WorkspaceWindow : Window
             m_pollTimer.Stop();
             m_codex.Dispose();
             m_changeTimer.Stop();
+            m_repositoryDiscoveryCancellation?.Cancel();
             m_statusReadCancellation.Cancel();
             DispatcherTimer.RunOnce(() => { m_closeReady = true; Close(); }, TimeSpan.FromMilliseconds(1), DispatcherPriority.Background);
         };
@@ -481,15 +481,17 @@ public partial class WorkspaceWindow : Window
         SetStatus("Repository ready.");
     }
 
-    private void RefreshPicker()
+    private void RefreshPicker(string selectedPath = null)
     {
-        m_settingPicker = true;
-        var options = m_preferences.Repositories.Concat(m_discoveredRepositories).Distinct(RepositoryPathComparer.Instance)
-            .Where(Directory.Exists).Select(p =>
+        var activePath = m_snapshot?.Root;
+        selectedPath ??= activePath;
+        var recentOptions = m_preferences.Repositories.Distinct(RepositoryPathComparer.Instance)
+            .Where(p => !m_discoveredRepositories.ContainsKey(p) && Directory.Exists(p)).Select(p =>
             {
                 var option = LocalRepositoryOption.Create(p, m_preferences.RepositoryRoot);
                 return Path.IsPathRooted(option.DisplayName) ? new LocalRepositoryOption(option.FullPath, option.RepositoryName) : option;
-            })
+            });
+        var options = m_discoveredRepositories.Values.Concat(recentOptions)
             .OrderBy(p => p.DisplayName, StringComparer.OrdinalIgnoreCase).ToArray();
         var items = options.Select(option =>
         {
@@ -502,8 +504,11 @@ public partial class WorkspaceWindow : Window
             }
             return item;
         }).ToArray();
+        var selection = items.FirstOrDefault(p => RepositoryPathComparer.Instance.Equals(p.FullPath, selectedPath))
+            ?? items.FirstOrDefault(p => RepositoryPathComparer.Instance.Equals(p.FullPath, activePath));
+        m_settingPicker = true;
         RepositoryPicker.ItemsSource = items;
-        RepositoryPicker.SelectedItem = items.FirstOrDefault(p => RepositoryUtilities.AreSameRepoPath(p.FullPath, m_snapshot?.Root));
+        RepositoryPicker.SelectedItem = selection;
         m_settingPicker = false;
         _ = RefreshPickerStatusesAsync();
     }
@@ -524,16 +529,15 @@ public partial class WorkspaceWindow : Window
                     {
                         var status = await m_repository.ReadBranchStatusAsync(item.FullPath, token);
                         if (!token.IsCancellationRequested)
-                        {
-                            item.Update(status);
-                        }
+                            m_repositoryItems[item.FullPath].Update(status);
                     }
                     finally { m_statusReadSlots.Release(); }
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
                 catch (Exception ex)
                 {
-                    item.Update(new RepositoryBranchStatus(null, null, 0, 0, null, DateTimeOffset.UtcNow, ex.Message));
+                    if (!token.IsCancellationRequested)
+                        m_repositoryItems[item.FullPath].Update(new RepositoryBranchStatus(null, null, 0, 0, null, DateTimeOffset.UtcNow, ex.Message));
                 }
                 finally { m_statusReads.Remove(item.FullPath); }
             }));
@@ -552,22 +556,40 @@ public partial class WorkspaceWindow : Window
     private async Task DiscoverRepositoriesAsync(string path = null)
     {
         var root = path ?? m_preferences.RepositoryRoot;
-        if (string.IsNullOrWhiteSpace(root))
+        if (m_closing || string.IsNullOrWhiteSpace(root))
             return;
-        await PerformAsync("Discovering repositories…", async () =>
+
+        m_repositoryDiscoveryCancellation?.Cancel();
+        using var cancellation = new CancellationTokenSource();
+        m_repositoryDiscoveryCancellation = cancellation;
+        var token = cancellation.Token;
+        ToolTip.SetTip(RepositoryRootButton, $"Discovering repositories in {root}…");
+        try
         {
-            var token = m_cancellation.Token;
-            var paths = await Task.Run(() => LocalRepositoryDiscoveryService.Discover(root, token).ToArray(), token);
+            var options = await Task.Run(() => LocalRepositoryDiscoveryService.Discover(root, token)
+                .Select(repository => LocalRepositoryOption.Create(repository, root)).ToArray(), token);
             token.ThrowIfCancellationRequested();
+            var rootChanged = m_preferences.RepositoryRoot != root;
             m_preferences.RepositoryRoot = root;
             m_discoveredRepositories.Clear();
-            foreach (var discovered in paths)
-                m_discoveredRepositories.Add(discovered);
-            RefreshPicker();
-            SavePreferences();
-            ToolTip.SetTip(RepositoryRootButton, $"Repositories in {root}\nRight-click to refresh the list.");
-            SetStatus($"Found {paths.Length} repositories in {root}");
-        }, cancellable: true);
+            foreach (var option in options)
+                m_discoveredRepositories[option.FullPath] = option;
+            RefreshPicker((RepositoryPicker.SelectedItem as RepositoryPickerItem)?.FullPath);
+            if (rootChanged)
+                SavePreferences();
+            ToolTip.SetTip(RepositoryRootButton, $"Found {options.Length} repositories in {root}\nRight-click to refresh the list.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (!token.IsCancellationRequested)
+                ToolTip.SetTip(RepositoryRootButton, $"Could not discover repositories in {root}\n{ex.Message}\nRight-click to retry.");
+        }
+        finally
+        {
+            if (ReferenceEquals(m_repositoryDiscoveryCancellation, cancellation))
+                m_repositoryDiscoveryCancellation = null;
+        }
     }
 
     private void StoreDraft()
