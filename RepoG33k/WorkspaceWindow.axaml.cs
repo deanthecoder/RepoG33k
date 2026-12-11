@@ -123,7 +123,13 @@ public partial class WorkspaceWindow : Window
         RepositoryPicker.SelectionChanged += async (_, _) =>
         {
             if (!m_settingPicker && RepositoryPicker.SelectedItem is RepositoryPickerItem option && !RepositoryUtilities.AreSameRepoPath(option.FullPath, m_snapshot?.Root))
+            {
                 await PerformAsync("Opening repository…", () => OpenAsync(option.FullPath), cancellable: true);
+                if (RepositoryPicker.SelectedItem is RepositoryPickerItem selected &&
+                    RepositoryPathComparer.Instance.Equals(selected.FullPath, option.FullPath) &&
+                    !RepositoryUtilities.AreSameRepoPath(option.FullPath, m_snapshot?.Root))
+                    RefreshPicker();
+            }
         };
         AllChangesButton.Click += async (_, _) => await SelectScopeAsync(new DiffLensScope("local", "All working changes"));
         StagedButton.Click += async (_, _) => await SelectScopeAsync(new DiffLensScope("staged", "Staged changes"));
@@ -344,7 +350,8 @@ public partial class WorkspaceWindow : Window
         var ready = !m_busy && m_snapshot != null && m_view?.IsLoading != true;
         foreach (var control in new Control[] { FetchButton, PullButton, PushButton, NewBranchButton, RebaseButton, ReviewButton, CommitFields, WorkingSection, BranchSection, RemoteSection, HistorySection, RefreshButton })
             control.IsEnabled = ready;
-        RepositoryPicker.IsEnabled = RepositoryRootButton.IsEnabled = PullRequestButton.IsEnabled = !m_busy;
+        RepositoryPicker.IsEnabled = !m_busy && !m_closing && m_view?.IsLoading != true;
+        RepositoryRootButton.IsEnabled = PullRequestButton.IsEnabled = !m_busy;
         DiffLensHost.IsEnabled = !m_busy || m_keepEditorActive || m_view?.IsLoading == true;
         CancelButton.IsVisible = m_view?.IsLoading == true || (m_busy && m_isCancellable);
         RebaseButton.IsEnabled = ready && !m_snapshot.Rebasing && !m_snapshot.Merging;
