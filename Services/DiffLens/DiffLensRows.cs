@@ -82,10 +82,16 @@ internal static class DiffLensRows
             }
             else if (!split && all[i].Changed)
             {
-                if (all[i].Left.Type != ChangeType.Imaginary)
-                    rows.Add(new DiffLensRow(all[i].Left, null));
-                if (all[i].Right.Type != ChangeType.Imaginary)
-                    rows.Add(new DiffLensRow(null, all[i].Right));
+                var start = i;
+                while (i + 1 < all.Length && all[i + 1].Changed)
+                    i++;
+
+                for (var j = start; j <= i; j++)
+                    if (all[j].Left.Type != ChangeType.Imaginary)
+                        rows.Add(new DiffLensRow(all[j].Left, null));
+                for (var j = start; j <= i; j++)
+                    if (all[j].Right.Type != ChangeType.Imaginary)
+                        rows.Add(new DiffLensRow(null, all[j].Right));
             }
             else
                 rows.Add(all[i]);

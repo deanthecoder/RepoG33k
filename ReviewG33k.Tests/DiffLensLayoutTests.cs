@@ -68,6 +68,25 @@ public sealed class DiffLensLayoutTests
     }
 
     [Test]
+    public void UnifiedDiffGroupsRemovalsBeforeAdditionsWithinEachChange()
+    {
+        var cell = Cell("Program.cs");
+        cell.Update("    First();\n    Second();\nKeep();\n    Third();\n    Fourth();",
+            "        First();\n        Second();\n        Extra();\nKeep();\n        Third();");
+
+        Assert.That(cell.Rows(0).Select(row => (row.OldLine, row.NewLine)), Is.EqualTo(new (int?, int?)[]
+        {
+            (1, null), (2, null), (null, 1), (null, 2), (null, 3),
+            (3, 4),
+            (4, null), (5, null), (null, 5)
+        }));
+        Assert.That(cell.Rows(3).Select(row => (row.OldLine, row.NewLine)), Is.EqualTo(new (int?, int?)[]
+        {
+            (1, 1), (2, 2), (null, 3), (3, 4), (4, 5), (5, null)
+        }));
+    }
+
+    [Test]
     public void ShortSiblingUsesSpaceBesideTallFileInsteadOfStartingBelowIt()
     {
         var cells = new[] { Cell("a.cs"), Cell("b.cs"), Cell("c.cs") };
