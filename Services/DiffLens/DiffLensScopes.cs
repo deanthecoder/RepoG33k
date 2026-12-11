@@ -162,20 +162,21 @@ internal sealed partial class DiffLensFileLoader
         // Read each side through one batch reader, rather than launching Git per file.
         // Rename baselines use their original paths; dictionary membership preserves empty blobs.
         var selectedPaths = selected.ToHashSet(StringComparer.Ordinal);
-        var oldPaths = changes.Where(c => selectedPaths.Contains(c.NewPath)).ToDictionary(c => c.NewPath, c => c.OldPath, StringComparer.Ordinal);
+        var changesByPath = changes.Where(c => selectedPaths.Contains(c.NewPath)).ToDictionary(c => c.NewPath, StringComparer.Ordinal);
         var beforeFiles = baseline == null ? new Dictionary<string, byte[]>()
-            : await GitBaselineBatchReader.ReadAsync(root, baseline, selected.Select(p => oldPaths.GetValueOrDefault(p, p)), m_cancellation);
+            : await GitBaselineBatchReader.ReadAsync(root, baseline, selected.Select(p => changesByPath.GetValueOrDefault(p).OldPath ?? p), m_cancellation);
         var afterFiles = revision == null ? null : await GitBaselineBatchReader.ReadAsync(root, revision, selected, m_cancellation);
         var entries = new List<DiffLensEntry>();
         foreach (var relative in selected)
         {
             Report("Loading files", entries.Count, selected.Length);
+            var change = changesByPath.GetValueOrDefault(relative);
+            var changeStatus = change.Status == '\0' ? 'A' : change.Status;
             try
             {
-                var oldPath = oldPaths.GetValueOrDefault(relative, relative);
-                beforeFiles.TryGetValue(oldPath, out var before);
+                beforeFiles.TryGetValue(change.OldPath ?? relative, out var before);
                 if (revision == null)
-                    entries.Add(new DiffLensEntry(relative, await LoadFileAsync(root, baseline, changes, relative, before, baselineProvided: true), null));
+                    entries.Add(new DiffLensEntry(relative, await LoadFileAsync(root, baseline, changes, relative, before, baselineProvided: true), null, changeStatus));
                 else
                 {
                     afterFiles.TryGetValue(relative, out var after);
@@ -184,16 +185,16 @@ internal sealed partial class DiffLensFileLoader
                     var text = before == null ? string.Empty : GitChangedFileContent.DecodeText(before)
                         ?? throw new InvalidOperationException("Binary file — no text preview.");
                     var file = new DiffLensFile(Path.Combine(root, relative), relative, baseline ?? "Empty tree", text, after, readOnly: true);
-                    entries.Add(new DiffLensEntry(relative, file, null));
+                    entries.Add(new DiffLensEntry(relative, file, null, changeStatus));
                 }
             }
             catch (DecoderFallbackException)
             {
-                entries.Add(new DiffLensEntry(relative, null, "Binary file — no text preview."));
+                entries.Add(new DiffLensEntry(relative, null, "Binary file — no text preview.", changeStatus));
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
-                entries.Add(new DiffLensEntry(relative, null, ex.Message));
+                entries.Add(new DiffLensEntry(relative, null, ex.Message, changeStatus));
             }
         }
         Report("Loading files", entries.Count, selected.Length);

@@ -6,11 +6,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Material.Icons;
+using Material.Icons.Avalonia;
 using ReviewG33k.Services;
 using ReviewG33k.Services.DiffLens;
 
@@ -51,16 +54,46 @@ internal sealed class DiffLensFilePanel : UserControl
         ApplyExpansion();
     }
 
-    private Button CreateRow(DiffLensEntry entry)
+    private Button CreateRow(DiffLensEntry entry, bool showStatus)
     {
-        var text = new TextBlock { Text = entry.Path, FontSize = 11, Foreground = Brush.Parse("#D9E3EE"), TextTrimming = TextTrimming.CharacterEllipsis };
+        var text = new TextBlock
+        {
+            Text = entry.Path, FontSize = 11, Foreground = Brush.Parse("#D9E3EE"),
+            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center
+        };
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
+        Grid.SetColumn(text, 1);
+        content.Children.Add(text);
         var row = new Button
         {
-            Content = text, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left,
+            Content = content, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(4)
         };
-        Avalonia.Automation.AutomationProperties.SetName(row, entry.Path);
-        ToolTip.SetTip(row, entry.Error ?? entry.Path);
+        AutomationProperties.SetName(row, entry.Path);
+        var tooltip = entry.Error ?? entry.Path;
+        if (showStatus && entry.ChangeStatus != '\0')
+        {
+            var (kind, color, label) = entry.ChangeStatus switch
+            {
+                'A' => (MaterialIconKind.Plus, "#76DB9E", "Added"),
+                'D' => (MaterialIconKind.Minus, "#FF858D", "Deleted"),
+                'R' => (MaterialIconKind.ArrowRight, "#F6B36D", "Renamed"),
+                'C' => (MaterialIconKind.ContentCopy, "#76DB9E", "Copied"),
+                'U' => (MaterialIconKind.Alert, "#FF858D", "Conflicted"),
+                _ => (MaterialIconKind.Pencil, "#F6B36D", "Modified")
+            };
+            content.Children.Add(new MaterialIcon
+            {
+                Kind = kind, Foreground = Brush.Parse(color), Width = 13, Height = 13,
+                Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            });
+            AutomationProperties.SetItemStatus(row, label);
+            tooltip = $"{entry.Path} ({label})";
+            if (entry.Error != null)
+                tooltip += $"\n{entry.Error}";
+        }
+        ToolTip.SetTip(row, tooltip);
         row.Click += (_, _) => FileSelected?.Invoke(entry.Path);
         row.KeyDown += (_, e) =>
         {
@@ -70,7 +103,7 @@ internal sealed class DiffLensFilePanel : UserControl
             if (index >= 0 && index < m_rows.Children.Count && m_rows.Children[index] is Button next)
             {
                 next.Focus();
-                FileSelected?.Invoke(Avalonia.Automation.AutomationProperties.GetName(next));
+                FileSelected?.Invoke(AutomationProperties.GetName(next));
             }
             e.Handled = true;
         };
@@ -105,9 +138,10 @@ internal sealed class DiffLensFilePanel : UserControl
         m_rows.Children.Clear();
         m_buttons.Clear();
         m_selectedPath = null;
+        var showStatus = scope?.Id is "local" or "staged" or "unstaged";
         foreach (var entry in files)
         {
-            var row = CreateRow(entry);
+            var row = CreateRow(entry, showStatus);
             m_buttons[entry.Path] = row;
             m_rows.Children.Add(row);
         }
@@ -136,9 +170,9 @@ internal sealed class DiffLensFilePanel : UserControl
     private static void SetSelected(Button button, bool selected)
     {
         button.Background = selected ? Brush.Parse("#233E3B") : Brushes.Transparent;
-        Avalonia.Automation.AutomationProperties.SetHelpText(button, selected ? "Selected file" : null);
-        if (button.Content is TextBlock text)
-            text.Foreground = Brush.Parse(selected ? "#79DDC4" : "#D9E3EE");
+        AutomationProperties.SetHelpText(button, selected ? "Selected file" : null);
+        var text = (TextBlock)((Grid)button.Content).Children[0];
+        text.Foreground = Brush.Parse(selected ? "#79DDC4" : "#D9E3EE");
     }
 
     public void SetExpanded(bool expanded)

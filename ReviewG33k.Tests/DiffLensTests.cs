@@ -35,6 +35,38 @@ public sealed class DiffLensTests
         await Git("switch", "-c", "feature/test");
     }
 
+    [Test]
+    public async Task LocalScopesReportStatusRelativeToTheirOwnBaseline()
+    {
+        await File.WriteAllTextAsync(Path.Combine(m_root, "added.cs"), "staged content");
+        await Git("add", "--", "added.cs");
+        await File.WriteAllTextAsync(Path.Combine(m_root, "added.cs"), "unstaged edit");
+        await File.WriteAllBytesAsync(Path.Combine(m_root, "untracked.bin"), [0, 1, 255, 2]);
+        File.Delete(Path.Combine(m_root, "sample.cs"));
+        var loader = new DiffLensFileLoader();
+
+        var staged = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("staged", "Staged"));
+        Assert.That(staged.Entries.Select(e => (e.Path, e.ChangeStatus)), Is.EqualTo(new[] { ("added.cs", 'A') }));
+
+        var unstaged = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("unstaged", "Unstaged"));
+        Assert.That(unstaged.Entries.Select(e => (e.Path, e.ChangeStatus)),
+            Is.EqualTo(new[] { ("added.cs", 'M'), ("sample.cs", 'D'), ("untracked.bin", 'A') }));
+
+        var all = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("local", "All changes"));
+        Assert.That(all.Entries.Select(e => (e.Path, e.ChangeStatus)),
+            Is.EqualTo(new[] { ("added.cs", 'A'), ("sample.cs", 'D'), ("untracked.bin", 'A') }));
+        Assert.That(all.Entries.Single(e => e.Path == "untracked.bin").Error, Does.Contain("Binary"));
+
+        await Git("rm", "--cached", "--", "sample.cs");
+        await File.WriteAllTextAsync(Path.Combine(m_root, "sample.cs"), "replacement content");
+        staged = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("staged", "Staged"));
+        unstaged = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("unstaged", "Unstaged"));
+        all = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("local", "All changes"));
+        Assert.That(staged.Entries.Single(e => e.Path == "sample.cs").ChangeStatus, Is.EqualTo('D'));
+        Assert.That(unstaged.Entries.Single(e => e.Path == "sample.cs").ChangeStatus, Is.EqualTo('A'));
+        Assert.That(all.Entries.Single(e => e.Path == "sample.cs").ChangeStatus, Is.EqualTo('M'));
+    }
+
     [TearDown]
     public void TearDown()
     {

@@ -58,24 +58,32 @@ internal sealed partial class DiffLensFileLoader
         Report("Finding changed files…");
         var snapshot = await ResolveAsync(repository, target);
         var paths = string.IsNullOrWhiteSpace(path) ? snapshot.Paths : [path];
-        var oldPaths = snapshot.Changes.ToDictionary(c => c.NewPath, c => c.OldPath, StringComparer.Ordinal);
+        var changesByPath = snapshot.Changes.ToDictionary(c => c.NewPath, StringComparer.Ordinal);
         var baselines = paths.Length == 0 ? new Dictionary<string, byte[]>()
-            : await GitBaselineBatchReader.ReadAsync(snapshot.Root, snapshot.MergeBase, paths.Select(p => oldPaths.GetValueOrDefault(p, p)), m_cancellation);
+            : await GitBaselineBatchReader.ReadAsync(snapshot.Root, snapshot.MergeBase, paths.Select(p => changesByPath.GetValueOrDefault(p).OldPath ?? p), m_cancellation);
         var entries = new List<DiffLensEntry>();
         Report("Loading files", 0, paths.Length);
         foreach (var relative in paths)
         {
             Report("Loading files", entries.Count, paths.Length);
+            var change = changesByPath.GetValueOrDefault(relative);
+            var status = (change.Status, snapshot.Untracked.Contains(relative)) switch
+            {
+                // A staged deletion can leave an untracked replacement at the same path.
+                ('D', true) => 'M',
+                ('\0', true) => 'A',
+                _ => change.Status
+            };
             try
             {
-                baselines.TryGetValue(oldPaths.GetValueOrDefault(relative, relative), out var baseline);
+                baselines.TryGetValue(change.OldPath ?? relative, out var baseline);
                 var file = await LoadFileAsync(snapshot.Root, snapshot.MergeBase, snapshot.Changes, relative, baseline, baselineProvided: true);
-                entries.Add(new DiffLensEntry(file.RelativePath, file, null));
+                entries.Add(new DiffLensEntry(file.RelativePath, file, null, status));
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
                 // Preserve unsupported files in the map instead of silently omitting changes.
-                entries.Add(new DiffLensEntry(relative, null, ex.Message));
+                entries.Add(new DiffLensEntry(relative, null, ex.Message, status));
             }
         }
         Report("Loading files", entries.Count, paths.Length);
@@ -135,14 +143,16 @@ internal sealed partial class DiffLensFileLoader
         return new DiffLensChangeSet(root, revision, entries);
     }
 
-    private async Task<(string Root, string MergeBase, (string OldPath, string NewPath)[] Changes, string[] Paths)> ResolveAsync(string repository, string target)
+    private async Task<(string Root, string MergeBase, (string OldPath, string NewPath, char Status)[] Changes, string[] Paths, HashSet<string> Untracked)> ResolveAsync(string repository, string target)
     {
         var root = Path.GetFullPath((await RunAsync(repository, "rev-parse", "--show-toplevel")).Trim());
         var mergeBase = await ResolveBaselineAsync(root, target);
         var statuses = (await RunAsync(root, "diff", "--name-status", "-z", "--find-renames", mergeBase, "--")).Split('\0');
         var changes = ParseChanges(statuses);
-        var untracked = (await RunAsync(root, "ls-files", "--others", "--exclude-standard", "-z")).Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        return (root, mergeBase, changes, changes.Select(c => c.NewPath).Concat(untracked).Distinct(StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToArray());
+        var untracked = (await RunAsync(root, "ls-files", "--others", "--exclude-standard", "-z"))
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        var paths = changes.Select(c => c.NewPath).Union(untracked, StringComparer.Ordinal).OrderBy(p => p, StringComparer.Ordinal).ToArray();
+        return (root, mergeBase, changes, paths, untracked);
     }
 
     private async Task<string> ResolveBaselineAsync(string root, string target)
@@ -176,7 +186,7 @@ internal sealed partial class DiffLensFileLoader
         finally { File.Delete(empty); }
     }
 
-    private async Task<DiffLensFile> LoadFileAsync(string root, string mergeBase, (string OldPath, string NewPath)[] changes, string path,
+    private async Task<DiffLensFile> LoadFileAsync(string root, string mergeBase, (string OldPath, string NewPath, char Status)[] changes, string path,
         byte[] baselineBytes = null, bool baselineProvided = false)
     {
         var fullPath = ResolveEditablePath(root, path);
@@ -242,15 +252,15 @@ internal sealed partial class DiffLensFileLoader
         return result.StandardOutput;
     }
 
-    private static (string OldPath, string NewPath)[] ParseChanges(string[] fields)
+    private static (string OldPath, string NewPath, char Status)[] ParseChanges(string[] fields)
     {
-        var result = new System.Collections.Generic.List<(string, string)>();
+        var result = new List<(string, string, char)>();
         for (var i = 0; i < fields.Length && !string.IsNullOrEmpty(fields[i]);)
         {
-            var status = fields[i++];
+            var status = fields[i++][0];
             var oldPath = fields[i++];
-            var newPath = status.StartsWith('R') || status.StartsWith('C') ? fields[i++] : oldPath;
-            result.Add((oldPath, newPath));
+            var newPath = status is 'R' or 'C' ? fields[i++] : oldPath;
+            result.Add((oldPath, newPath, status));
         }
         return result.ToArray();
     }

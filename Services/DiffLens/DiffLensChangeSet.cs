@@ -24,6 +24,6 @@ internal sealed record DiffLensChangeSet(string Root, string BaseRevision, IRead
 /// Describes either an editable text snapshot or a visible unsupported change.
 /// </summary>
 /// <remarks>
-/// Keeping unsupported paths in the scene makes incomplete previews explicit.
+/// The Git status remains available even when a preview cannot be loaded.
 /// </remarks>
-internal sealed record DiffLensEntry(string Path, DiffLensFile File, string Error);
+internal sealed record DiffLensEntry(string Path, DiffLensFile File, string Error, char ChangeStatus = '\0');
