@@ -72,7 +72,7 @@ internal sealed class DiffLensControl : Control
     private DiffLensCell m_fadingCell;
     public string SelectedPath { get; private set; }
     public Func<string, bool> CanStageFile { get; set; }
-    public Func<string, Task<bool>> StageFileAsync { get; set; }
+    public Func<IReadOnlyList<string>, Task<bool>> StageFilesAsync { get; set; }
     private bool m_fileActionBusy;
     private Vector m_offset = new(60, 45);
     private Point? m_drag;
@@ -81,7 +81,6 @@ internal sealed class DiffLensControl : Control
     private readonly DispatcherTimer m_resizeTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer m_panelResizeTimer = new() { Interval = TimeSpan.FromMilliseconds(450) };
     private double m_zoom = 0.6;
-    private double m_horizontalScroll;
     private string m_hoverHint;
     private readonly DispatcherTimer m_hoverTimer = new() { Interval = TimeSpan.FromMilliseconds(350) };
     private readonly Stopwatch m_fitClock = new();
@@ -243,6 +242,8 @@ internal sealed class DiffLensControl : Control
     {
         m_fitFilePath = null;
         m_fitFolderPath = folder.RelativePath;
+        foreach (var cell in folder.ReviewableFiles)
+            cell.HorizontalScroll = 0;
         FitBounds(folder.Bounds, animate);
     }
 
@@ -263,6 +264,7 @@ internal sealed class DiffLensControl : Control
     {
         m_fitFilePath = cell.Entry.Path;
         m_fitFolderPath = null;
+        cell.HorizontalScroll = 0;
         FitBounds(cell.Bounds, maximumZoom: 2.5);
     }
 
@@ -285,7 +287,6 @@ internal sealed class DiffLensControl : Control
             (Bounds.Height - bounds.Height * zoom) / 2 - bounds.Y * zoom);
         m_fitTimer.Stop();
         m_previousDetail = null;
-        m_horizontalScroll = 0;
         if (animate)
         {
             m_fitStartZoom = m_zoom;
@@ -351,33 +352,52 @@ internal sealed class DiffLensControl : Control
         InvalidateVisual();
     }
 
-    internal async Task ActivateFileActionAsync(DiffLensCell cell)
+    private bool CanStage(DiffLensCell cell) =>
+        StageFilesAsync != null && CanStageFile?.Invoke(cell.Entry.Path) == true;
+
+    internal Task ActivateFileActionAsync(DiffLensCell cell)
     {
-        if (m_fileActionBusy)
+        if (!cell.IsReviewed && CanStage(cell))
+            return StageCardsAsync([cell]);
+        if (!m_fileActionBusy)
+            ToggleReviewed(cell);
+        return Task.CompletedTask;
+    }
+
+    internal Task StageFolderAsync(DiffLensFolder folder) =>
+        StageCardsAsync(folder.ReviewableFiles.Where(CanStage).ToArray());
+
+    private async Task StageCardsAsync(IReadOnlyList<DiffLensCell> cards)
+    {
+        if (m_fileActionBusy || cards.Count == 0)
             return;
-        var path = cell.Entry.Path;
-        if (!cell.IsReviewed && StageFileAsync != null && CanStageFile?.Invoke(path) == true)
+        m_fileActionBusy = true;
+        var staged = false;
+        try
         {
-            m_fileActionBusy = true;
-            m_stagedCards[path] = (cell.Entry.File.Baseline, cell.Entry.File.WorkingText);
+            foreach (var card in cards)
+                m_stagedCards[card.Entry.Path] = (card.Entry.File.Baseline, card.Entry.File.WorkingText);
             SetFiles(m_root.Name, m_sourceCells, preserveViewport: true);
-            var staged = false;
-            try
-            {
-                staged = await StageFileAsync(path);
-            }
-            finally
-            {
-                if (!staged)
-                {
-                    m_stagedCards.Remove(path);
-                    SetFiles(m_root.Name, m_sourceCells, preserveViewport: true);
-                }
-                m_fileActionBusy = false;
-            }
-            return;
+            staged = await StageFilesAsync(cards.Select(card => card.Entry.Path).ToArray());
         }
-        ToggleReviewed(cell);
+        finally
+        {
+            m_fileActionBusy = false;
+            if (!staged)
+            {
+                foreach (var card in cards)
+                    m_stagedCards.Remove(card.Entry.Path);
+                SetFiles(m_root.Name, m_sourceCells, preserveViewport: true);
+            }
+        }
+    }
+
+    private Rect? FolderStageButton(DiffLensFolder folder)
+    {
+        if (32 * m_zoom < 6 || !folder.ReviewableFiles.Any(CanStage))
+            return null;
+        var collapse = FolderReviewButton(folder);
+        return collapse.Translate(new Vector(collapse.Width + 6, 0));
     }
 
     private Rect FolderReviewButton(DiffLensFolder folder)
@@ -569,11 +589,14 @@ internal sealed class DiffLensControl : Control
                 continue;
             var tick = FolderReviewButton(folder);
             var showTick = 32 * m_zoom >= 6 && folder.ReviewableFiles.Any();
-            var titleLeft = showTick ? tick.Right + 6 : label.Left + 6;
+            var stage = FolderStageButton(folder);
+            var titleLeft = stage.HasValue ? stage.Value.Right + 6 : showTick ? tick.Right + 6 : label.Left + 6;
             using (context.PushClip(new Rect(titleLeft, label.Top, Math.Max(0, label.Right - titleLeft - 6), label.Height)))
                 context.DrawText(FolderTitle(folder), new Point(titleLeft, label.Y + 3));
             if (showTick)
                 DrawGroupCollapse(context, tick, folder.IsReviewed);
+            if (stage is { } button)
+                DrawReviewTick(context, button, false);
         }
         var progress = m_previousDetail == null ? 1 : Math.Clamp(m_fadeClock.Elapsed.TotalMilliseconds / 180, 0, 1);
         foreach (var cell in m_cells)
@@ -688,7 +711,7 @@ internal sealed class DiffLensControl : Control
             var marker = changed ? oldSide ? "−" : "+" : " ";
             DrawText(context, $"{piece.Position,4} {marker}", x + 8, y + 2, m_muted, 12);
             using (context.PushClip(new Rect(x + 68, y, width - 68, RowHeight)))
-                DrawCode(context, cell, piece, oldSide, x + 70 - m_horizontalScroll, y + 2);
+                DrawCode(context, cell, piece, oldSide, x + 70 - cell.HorizontalScroll, y + 2);
         }
     }
 
@@ -762,6 +785,12 @@ internal sealed class DiffLensControl : Control
         context.DrawText(formatted, new Point(x, y));
     }
 
+    internal void ScrollCode(Point world, double delta)
+    {
+        if (HitCell(world) is { IsReviewed: false, Entry.File: not null } cell)
+            cell.HorizontalScroll = Math.Max(0, cell.HorizontalScroll - delta * 45);
+    }
+
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         HideHoverHint();
@@ -772,7 +801,7 @@ internal sealed class DiffLensControl : Control
         else
         {
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift))
-                m_horizontalScroll = Math.Max(0, m_horizontalScroll - (e.Delta.X != 0 ? e.Delta.X : e.Delta.Y) * 45);
+                ScrollCode((e.GetPosition(this) - m_offset) / m_zoom, e.Delta.X != 0 ? e.Delta.X : e.Delta.Y);
             else
                 m_offset += new Vector(e.Delta.X * 45, e.Delta.Y * 45);
             InvalidateVisual();
@@ -848,6 +877,15 @@ internal sealed class DiffLensControl : Control
                 var folder = m_root?.Descendants.Reverse().FirstOrDefault(item => FolderLabel(item).Contains(e.GetPosition(this)));
                 if (folder != null)
                 {
+                    if (FolderStageButton(folder)?.Contains(e.GetPosition(this)) == true)
+                    {
+                        m_drag = null;
+                        e.Pointer.Capture(null);
+                        e.Handled = true;
+                        try { await StageFolderAsync(folder); }
+                        catch (Exception ex) { ToolTip.SetTip(this, "Could not stage group: " + ex.Message); }
+                        return;
+                    }
                     if (folder.ReviewableFiles.Any() && FolderReviewButton(folder).Contains(e.GetPosition(this)))
                         MarkFolderReviewed(folder);
                     else
@@ -872,7 +910,7 @@ internal sealed class DiffLensControl : Control
             var hoverPoint = e.GetPosition(this);
             var cell = HitCell((hoverPoint - m_offset) / m_zoom);
             var hint = cell == null ? null : cell.Entry.File != null && ReviewButton(cell).Contains(hoverPoint)
-                ? (cell.IsReviewed ? "Mark unreviewed and expand" : StageFileAsync != null && CanStageFile?.Invoke(cell.Entry.Path) == true ? "Stage file and hide (all working changes)" : "Mark reviewed and collapse") : ModeButton(cell, false).Contains(hoverPoint) ? "Unified diff (U)" :
+                ? (cell.IsReviewed ? "Mark unreviewed and expand" : CanStage(cell) ? "Stage file and hide (all working changes)" : "Mark reviewed and collapse") : ModeButton(cell, false).Contains(hoverPoint) ? "Unified diff (U)" :
                 ModeButton(cell, true).Contains(hoverPoint) ? "Side-by-side diff (S)" : null;
             if (hint == null)
             {
@@ -884,7 +922,9 @@ internal sealed class DiffLensControl : Control
             {
                 var folder = m_root?.Descendants.Reverse().FirstOrDefault(item => FolderLabel(item).Contains(hoverPoint));
                 if (folder != null)
-                    hint = folder.ReviewableFiles.Any() && FolderReviewButton(folder).Contains(hoverPoint)
+                    hint = FolderStageButton(folder)?.Contains(hoverPoint) == true
+                        ? "Stage and hide all eligible files in this group and subfolders"
+                        : folder.ReviewableFiles.Any() && FolderReviewButton(folder).Contains(hoverPoint)
                         ? "Mark all files in this group reviewed and collapse"
                         : Path.Combine(RepositoryRootPath ?? m_root.Name, folder.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             }

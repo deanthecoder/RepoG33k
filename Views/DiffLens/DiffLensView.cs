@@ -308,7 +308,7 @@ internal sealed class DiffLensView : UserControl
     public bool IsEditing => m_isEditing;
     public DiffLensScope CurrentScope => m_scope;
     public Func<string, bool> CanStageFile { get => m_canvas.CanStageFile; set => m_canvas.CanStageFile = value; }
-    public Func<string, Task<bool>> StageFileAsync { get => m_canvas.StageFileAsync; set => m_canvas.StageFileAsync = value; }
+    public Func<IReadOnlyList<string>, Task<bool>> StageFilesAsync { get => m_canvas.StageFilesAsync; set => m_canvas.StageFilesAsync = value; }
     public ReviewFindingSelection FindingSelection { get; private set; } = new();
     public Func<Task> ShowReviewResults { get; set; }
 

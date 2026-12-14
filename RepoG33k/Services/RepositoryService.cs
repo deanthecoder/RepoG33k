@@ -216,8 +216,8 @@ internal sealed class RepositoryService
         return files;
     }
 
-    public Task<string> StageAsync(string root, RepositoryFile file)
-        => RunAsync(root, new[] { "add", "--" }.Concat(Paths(file)).ToArray());
+    public Task<string> StageAsync(string root, params RepositoryFile[] files)
+        => RunAsync(root, ["--literal-pathspecs", "add", "--", .. files.SelectMany(Paths).Distinct()]);
 
     public async Task UnstageAsync(string root, RepositoryFile file)
     {

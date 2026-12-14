@@ -30,6 +30,7 @@ internal sealed class DiffLensCell
     public Point Position { get; set; }
     public IReadOnlyList<DiffLensRow>[] Levels { get; private set; }
     public int Detail { get; set; }
+    public double HorizontalScroll { get; set; }
     public bool IsReviewed { get; set; }
     private string m_baseline;
     private string m_working;
@@ -52,6 +53,7 @@ internal sealed class DiffLensCell
     public void RestoreReviewState(DiffLensCell previous)
     {
         Detail = previous.Detail;
+        HorizontalScroll = previous.HorizontalScroll;
         IsReviewed = previous.IsReviewed && Entry.File != null && previous.Entry.File != null &&
             Entry.File.CanEdit == previous.Entry.File.CanEdit &&
             m_baseline == previous.m_baseline && m_working == previous.m_working;

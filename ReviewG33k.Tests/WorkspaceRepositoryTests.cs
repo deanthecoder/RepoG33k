@@ -41,6 +41,17 @@ public sealed class WorkspaceRepositoryTests
     private Task<string> Git(params string[] args) => m_service.RunAsync(m_root, args);
 
     [Test]
+    public async Task GivenMultipleFilesCheckStagingUsesOnlySelectedLiteralPaths()
+    {
+        foreach (var path in new[] { "sample.txt", "[a].txt", "a.txt" })
+            await File.WriteAllTextAsync(Path.Combine(m_root, path), "changed\n");
+        var snapshot = await m_service.ReadAsync(m_root);
+        await m_service.StageAsync(m_root, snapshot.Files.Where(file => file.Path != "a.txt").ToArray());
+        var staged = await Git("diff", "--cached", "--name-only", "-z");
+        Assert.That(staged.Split('\0', StringSplitOptions.RemoveEmptyEntries), Is.EquivalentTo(new[] { "sample.txt", "[a].txt" }));
+    }
+
+    [Test]
     public async Task EmptyCommitsDoNotInvalidateUnchangedWorkingComparison()
     {
         var scope = new DiffLensScope("local", "All changes");

@@ -400,15 +400,16 @@ public partial class WorkspaceWindow : Window
         m_view = new DiffLensView(["--repo", state.Root, "--base", m_base], showScopePicker: false);
         m_view.CanStageFile = path => m_view.CurrentScope?.Id is "local" or "unstaged" or "branch" &&
             m_snapshot.Files.Any(f => f.Path == path && (f.IsUnstaged || f.IsConflict));
-        m_view.StageFileAsync = async path =>
+        m_view.StageFilesAsync = async paths =>
         {
             var staged = false;
-            var file = m_snapshot.Files.FirstOrDefault(f => f.Path == path);
-            if (file == null)
+            var selected = paths.ToHashSet();
+            var files = m_snapshot.Files.Where(file => selected.Contains(file.Path)).ToArray();
+            if (files.Length != paths.Count)
                 return false;
-            await MutateAsync("Staging file…", async () =>
+            await MutateAsync(files.Length == 1 ? "Staging file..." : $"Staging {files.Length} files...", async () =>
             {
-                await m_repository.StageAsync(m_snapshot.Root, file);
+                await m_repository.StageAsync(m_snapshot.Root, files);
                 staged = true;
             }, preserveComparison: true);
             return staged;
