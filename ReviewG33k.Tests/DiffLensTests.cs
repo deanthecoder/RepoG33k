@@ -35,6 +35,45 @@ public sealed class DiffLensTests
         await Git("switch", "-c", "feature/test");
     }
 
+    [TestCase("image.PNG")]
+    [TestCase("image.tif")]
+    [TestCase("image.TIFF")]
+    public async Task GivenImageChangesCheckToggleUsesSelectedGitSnapshots(string name)
+    {
+        var path = Path.Combine(m_root, name);
+        byte[] original = [0, 255, 1];
+        byte[] staged = [0, 255, 2];
+        byte[] working = [0, 255, 3];
+        await File.WriteAllBytesAsync(path, original);
+        await Git("add", name);
+        await Git("commit", "-m", "Add image");
+        await File.WriteAllBytesAsync(path, staged);
+        await Git("add", name);
+        await File.WriteAllBytesAsync(path, working);
+
+        var loader = new DiffLensFileLoader();
+        var index = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("staged", "Staged"));
+        var disk = await loader.LoadScopeAsync(m_root, "main", new DiffLensScope("unstaged", "Unstaged"));
+        Assert.That(index.Entries.Single().Image.Old, Is.EqualTo(original));
+        Assert.That(index.Entries.Single().Image.New, Is.EqualTo(staged));
+        var cell = new DiffLensCell(disk.Entries.Single());
+        Assert.That(cell.Entry.Image.Old, Is.EqualTo(staged));
+        Assert.That(cell.Entry.Image.New, Is.EqualTo(working));
+        Assert.That(cell.ShowOld, Is.False);
+        var bounds = cell.Bounds;
+        cell.ToggleImage();
+        Assert.That(cell.ShowOld, Is.True);
+        Assert.That(cell.Bounds, Is.EqualTo(bounds));
+        cell.ToggleImage();
+        Assert.That(cell.ShowOld, Is.False);
+
+        File.Delete(path);
+        var deleted = new DiffLensCell((await loader.LoadSetAsync(m_root, "HEAD")).Entries.Single());
+        deleted.ToggleImage();
+        Assert.That(deleted.ShowOld, Is.True);
+        Assert.That(deleted.Entry.Image.CanToggle, Is.False);
+    }
+
     [Test]
     public async Task LocalScopesReportStatusRelativeToTheirOwnBaseline()
     {

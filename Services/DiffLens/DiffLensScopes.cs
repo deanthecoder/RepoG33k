@@ -176,12 +176,17 @@ internal sealed partial class DiffLensFileLoader
             {
                 beforeFiles.TryGetValue(change.OldPath ?? relative, out var before);
                 if (revision == null)
-                    entries.Add(new DiffLensEntry(relative, await LoadFileAsync(root, baseline, changes, relative, before, baselineProvided: true), null, changeStatus));
+                    entries.Add(await LoadWorkingEntryAsync(root, baseline, relative, before, changeStatus));
                 else
                 {
                     afterFiles.TryGetValue(relative, out var after);
                     if (before == null && after == null)
                         throw new InvalidOperationException("Git entry has no readable file blob (for example, a submodule).");
+                    if (IsImage(relative))
+                    {
+                        entries.Add(new DiffLensEntry(relative, null, null, changeStatus, new DiffLensImage(before, after)));
+                        continue;
+                    }
                     var text = before == null ? string.Empty : GitChangedFileContent.DecodeText(before)
                         ?? throw new InvalidOperationException("Binary file — no text preview.");
                     var file = new DiffLensFile(Path.Combine(root, relative), relative, baseline ?? "Empty tree", text, after, readOnly: true);

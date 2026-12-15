@@ -65,6 +65,7 @@ internal sealed class DiffLensControl : Control
     private readonly IImmutableBrush m_removed = Brush.Parse("#44282E").ToImmutable();
     private IReadOnlyList<DiffLensCell> m_cells = [];
     private IReadOnlyList<DiffLensCell> m_sourceCells = [];
+    private readonly Dictionary<DiffLensCell, DiffLensImagePreview> m_previews = new();
     private readonly Dictionary<string, (string Baseline, string Working)> m_stagedCards = new(StringComparer.Ordinal);
     internal IReadOnlyList<DiffLensCell> VisibleCells => m_cells;
     private DiffLensFolder m_root;
@@ -151,7 +152,7 @@ internal sealed class DiffLensControl : Control
             InvalidateVisual();
             ViewChanged?.Invoke(this, EventArgs.Empty);
         };
-        DetachedFromVisualTree += (_, _) => StopAnimations();
+        DetachedFromVisualTree += (_, _) => { StopAnimations(); ClearPreviews(); };
     }
 
     public void StopAnimations()
@@ -181,6 +182,7 @@ internal sealed class DiffLensControl : Control
 
     public void SetFiles(string rootName, IReadOnlyList<DiffLensCell> cells, bool preserveReview = true, bool preserveViewport = false)
     {
+        ClearPreviews();
         m_textCache = new(8192);
         m_codeCache = new(8192);
         m_titleCache = new(1024);
@@ -191,7 +193,7 @@ internal sealed class DiffLensControl : Control
         foreach (var path in m_stagedCards.Keys.ToArray())
         {
             var entry = cells.FirstOrDefault(c => c.Entry.Path == path)?.Entry;
-            if (entry?.File == null || m_stagedCards[path] != (entry.File.Baseline, entry.File.WorkingText))
+            if (entry?.HasPreview != true || m_stagedCards[path] != entry.Snapshot)
                 m_stagedCards.Remove(path);
         }
         cells = cells.Where(c => !m_stagedCards.ContainsKey(c.Entry.Path)).ToArray();
@@ -204,7 +206,7 @@ internal sealed class DiffLensControl : Control
         m_cells = cells;
         m_root = DiffLensLayout.Build(rootName, cells);
         SelectedPath = cells.FirstOrDefault(cell => cell.Entry.Path == selectedPath)?.Entry.Path
-            ?? cells.FirstOrDefault(cell => cell.Entry.File != null)?.Entry.Path;
+            ?? cells.FirstOrDefault(cell => cell.Entry.HasPreview)?.Entry.Path;
         if (preserveViewport && hadLayout)
         {
             m_fitTimer.Stop();
@@ -376,7 +378,7 @@ internal sealed class DiffLensControl : Control
         try
         {
             foreach (var card in cards)
-                m_stagedCards[card.Entry.Path] = (card.Entry.File.Baseline, card.Entry.File.WorkingText);
+                m_stagedCards[card.Entry.Path] = card.Entry.Snapshot;
             SetFiles(m_root.Name, m_sourceCells, preserveViewport: true);
             staged = await StageFilesAsync(cards.Select(card => card.Entry.Path).ToArray());
         }
@@ -539,15 +541,74 @@ internal sealed class DiffLensControl : Control
         context.DrawLine(pen, elbow, new Point(icon.Right, icon.Top));
     }
 
+    private void ClearPreviews()
+    {
+        foreach (var preview in m_previews.Values)
+            preview?.Dispose();
+        m_previews.Clear();
+    }
+
+    private async Task LoadPreviewAsync(DiffLensCell cell)
+    {
+        var preview = await Task.Run(() => new DiffLensImagePreview(cell.Entry.Image));
+        if (m_previews.TryGetValue(cell, out var current) && current == null)
+        {
+            m_previews[cell] = preview;
+            InvalidateVisual();
+        }
+        else
+            preview.Dispose();
+    }
+
+    private Rect? ImageButton(DiffLensCell cell) =>
+        !cell.IsReviewed && cell.Entry.Image?.CanToggle == true
+            ? new Rect(m_offset.X + (cell.Bounds.Right - 186) * m_zoom,
+                m_offset.Y + (cell.Position.Y + 32) * m_zoom, 136 * m_zoom, 32 * m_zoom)
+            : null;
+
+    private void DrawImage(DrawingContext context, DiffLensCell cell, Vector offset)
+    {
+        if (!m_previews.TryGetValue(cell, out var preview))
+        {
+            m_previews.Add(cell, null);
+            _ = LoadPreviewAsync(cell);
+        }
+        if (ImageButton(cell) is { } button)
+        {
+            context.FillRectangle(m_modeSelectedBrush, button, 4);
+            DrawText(context, cell.ShowOld ? "Show new" : "Show old", button.X + 24 * m_zoom,
+                button.Y + 5 * m_zoom, m_accentBrush, 17 * m_zoom);
+        }
+
+        using var transform = context.PushTransform(Matrix.CreateScale(m_zoom, m_zoom) * Matrix.CreateTranslation(offset));
+        var bitmap = cell.ShowOld ? preview?.Old : preview?.New;
+        var label = cell.ShowOld ? "OLD" : "NEW";
+        var description = bitmap != null ? $"{bitmap.PixelSize.Width} × {bitmap.PixelSize.Height}"
+            : preview == null ? "Loading…" : "Preview unavailable";
+        DrawText(context, $"{label}  ·  {description}", 12, 38, cell.ShowOld ? m_muted : m_accentBrush, 16);
+        if (bitmap == null)
+            return;
+
+        // Fit the union of both pixel grids, keeping their top-left pixels aligned.
+        var width = Math.Max(preview.Old?.PixelSize.Width ?? 0, preview.New?.PixelSize.Width ?? 0);
+        var height = Math.Max(preview.Old?.PixelSize.Height ?? 0, preview.New?.PixelSize.Height ?? 0);
+        var area = new Rect(12, HeaderHeight + 12, CellWidth - 24, cell.Height - HeaderHeight - 24);
+        var scale = Math.Min(area.Width / width, area.Height / height);
+        var origin = area.Center - new Vector(width * scale / 2, height * scale / 2);
+        context.DrawImage(bitmap, new Rect(origin, new Size(bitmap.PixelSize.Width * scale, bitmap.PixelSize.Height * scale)));
+    }
+
     private void DrawModeButtons(DrawingContext context, DiffLensCell cell)
     {
         if (32 * m_zoom < 6)
             return;
-        if (cell.Entry.File != null)
+        if (cell.Entry.HasPreview)
         {
             var bounds = ReviewButton(cell);
             DrawReviewTick(context, bounds, cell.IsReviewed);
         }
+        if (cell.Entry.Image != null)
+            return;
         for (var mode = 0; mode < 2; mode++)
         {
             var split = mode == 1;
@@ -602,7 +663,10 @@ internal sealed class DiffLensControl : Control
         foreach (var cell in m_cells)
         {
             var offset = m_offset + (Vector)cell.Position * m_zoom;
-            if (!new Rect(cell.Position * m_zoom + m_offset, cell.Bounds.Size * m_zoom).Intersects(new Rect(Bounds.Size)))
+            var visible = new Rect(cell.Position * m_zoom + m_offset, cell.Bounds.Size * m_zoom).Intersects(new Rect(Bounds.Size));
+            if ((!visible || cell.IsReviewed) && m_previews.Remove(cell, out var preview))
+                preview?.Dispose();
+            if (!visible)
                 continue;
             // One opaque card and one geometry for content, border and hit testing.
             // Only the row content fades; outgoing content cannot leave a ghost card.
@@ -611,9 +675,11 @@ internal sealed class DiffLensControl : Control
             using (context.PushClip(new Rect(cell.Position * m_zoom + m_offset,
                        new Size(CellWidth * m_zoom, cell.Height * m_zoom))))
             {
-                if (!cell.IsReviewed && cell == m_fadingCell && m_previousDetail is { } previous && progress < 1)
+                if (!cell.IsReviewed && cell.Entry.Image != null)
+                    DrawImage(context, cell, offset);
+                else if (!cell.IsReviewed && cell == m_fadingCell && m_previousDetail is { } previous && progress < 1)
                     DrawLayer(context, cell, previous, offset, 1);
-                if (!cell.IsReviewed)
+                if (!cell.IsReviewed && cell.Entry.Image == null)
                     DrawLayer(context, cell, cell.Detail, offset, cell == m_fadingCell ? progress : 1);
             }
             context.DrawRectangle(null, cell.Entry.Path == SelectedPath ? m_selectedPen : m_borderPen,
@@ -693,7 +759,7 @@ internal sealed class DiffLensControl : Control
             var title = m_titleCache.GetOrAdd((cell.Entry.Path, titleSize, Math.Max(1, Math.Round(titleBounds.Width - 12, 2))), m_createTitle);
             context.DrawText(title, new Point(titleBounds.X + 6, titleBounds.Y + Math.Min(6, m_zoom * 6)));
         }
-        if (!cell.IsReviewed && cell.Detail >= 3 && m_zoom >= 0.45)
+        if (!cell.IsReviewed && cell.Entry.Image == null && cell.Detail >= 3 && m_zoom >= 0.45)
         {
             DrawText(context, "BRANCH BASE", offset.X + (cell.Findings.Count > 0 ? 90 : 12) * m_zoom, offset.Y + 40 * m_zoom, m_muted, 11);
             DrawText(context, "WORKING FILE", offset.X + CellWidth * m_zoom / 2 + 12, offset.Y + 40 * m_zoom, m_accentBrush, 11);
@@ -825,7 +891,7 @@ internal sealed class DiffLensControl : Control
                 ViewChanged?.Invoke(this, EventArgs.Empty);
                 InvalidateVisual();
                 var point = e.GetPosition(this);
-                if (cell.Entry.File != null && ReviewButton(cell).Contains(point))
+                if (cell.Entry.HasPreview && ReviewButton(cell).Contains(point))
                 {
                     m_drag = null;
                     e.Pointer.Capture(null);
@@ -834,7 +900,16 @@ internal sealed class DiffLensControl : Control
                     catch (Exception ex) { ToolTip.SetTip(this, "Could not stage file: " + ex.Message); }
                     return;
                 }
-                if (ModeButton(cell, false).Contains(point) || ModeButton(cell, true).Contains(point))
+                if (ImageButton(cell)?.Contains(point) == true)
+                {
+                    m_drag = null;
+                    e.Pointer.Capture(null);
+                    cell.ToggleImage();
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return;
+                }
+                if (cell.Entry.Image == null && (ModeButton(cell, false).Contains(point) || ModeButton(cell, true).Contains(point)))
                 {
                     m_drag = null;
                     e.Pointer.Capture(null);
@@ -850,7 +925,7 @@ internal sealed class DiffLensControl : Control
                     e.Handled = true;
                     return;
                 }
-                if (e.ClickCount == 2)
+                if (e.ClickCount == 2 && cell.Entry.Image == null)
                 {
                     m_drag = null;
                     e.Pointer.Capture(null);
@@ -909,8 +984,8 @@ internal sealed class DiffLensControl : Control
         {
             var hoverPoint = e.GetPosition(this);
             var cell = HitCell((hoverPoint - m_offset) / m_zoom);
-            var hint = cell == null ? null : cell.Entry.File != null && ReviewButton(cell).Contains(hoverPoint)
-                ? (cell.IsReviewed ? "Mark unreviewed and expand" : CanStage(cell) ? "Stage file and hide (all working changes)" : "Mark reviewed and collapse") : ModeButton(cell, false).Contains(hoverPoint) ? "Unified diff (U)" :
+            var hint = cell == null ? null : cell.Entry.HasPreview && ReviewButton(cell).Contains(hoverPoint)
+                ? (cell.IsReviewed ? "Mark unreviewed and expand" : CanStage(cell) ? "Stage file and hide (all working changes)" : "Mark reviewed and collapse") : cell.Entry.Image != null ? null : ModeButton(cell, false).Contains(hoverPoint) ? "Unified diff (U)" :
                 ModeButton(cell, true).Contains(hoverPoint) ? "Side-by-side diff (S)" : null;
             if (hint == null)
             {

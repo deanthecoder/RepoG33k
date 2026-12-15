@@ -21,6 +21,24 @@ public sealed class DiffLensNavigationTests
             new PointerPointProperties(), KeyModifiers.None, middle ? MouseButton.Middle : MouseButton.Left));
     }
 
+    [Test]
+    public void GivenImageButtonCheckRepeatedClicksSwitchWithoutMovingTheCanvas()
+    {
+        var canvas = new DiffLensControl();
+        canvas.Measure(new Size(1200, 800));
+        canvas.Arrange(new Rect(0, 0, 1200, 800));
+        var cell = new DiffLensCell(new DiffLensEntry("image.png", null, null, 'M', new DiffLensImage([1], [2])));
+        canvas.SetFiles("repo", [cell]);
+        var point = (cell.Bounds.TopRight + new Vector(-118, 48)) * canvas.Zoom + Field<Vector>(canvas, "m_offset");
+        for (var count = 1; count <= 4; count++)
+        {
+            Click(canvas, point, count: count);
+            Assert.That(cell.ShowOld, Is.EqualTo(count % 2 == 1));
+            Assert.That(Field<string>(canvas, "m_fitFilePath"), Is.Null);
+        }
+        canvas.StopAnimations();
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void OnlyLeftClickFitsFileHeaderAndResizePreservesFileFocus(bool middle)

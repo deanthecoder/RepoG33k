@@ -31,6 +31,14 @@ internal sealed class DiffLensCell
     public IReadOnlyList<DiffLensRow>[] Levels { get; private set; }
     public int Detail { get; set; }
     public double HorizontalScroll { get; set; }
+    public bool ShowOld { get; private set; }
+
+    public void ToggleImage()
+    {
+        if (Entry.Image?.CanToggle == true)
+            ShowOld = !ShowOld;
+    }
+
     public bool IsReviewed { get; set; }
     private string m_baseline;
     private string m_working;
@@ -42,11 +50,12 @@ internal sealed class DiffLensCell
     public double Height => DisplayHeight(Detail);
     public Rect Bounds => new(Position, new Size(Width, Height));
     public IReadOnlyList<DiffLensRow> Rows(int detail) => Levels[detail];
-    public double DisplayHeight(int detail) => IsReviewed ? HeaderHeight : Math.Max(160, HeaderHeight + Rows(detail).Count * RowHeight + 24);
+    public double DisplayHeight(int detail) => IsReviewed ? HeaderHeight : Entry.Image != null ? HeaderHeight + 620 : Math.Max(160, HeaderHeight + Rows(detail).Count * RowHeight + 24);
 
     public DiffLensCell(DiffLensEntry entry)
     {
         Entry = entry;
+        ShowOld = entry.Image is { New: null };
         Update(entry.File?.Baseline ?? string.Empty, entry.File?.WorkingText ?? string.Empty);
     }
 
@@ -54,6 +63,14 @@ internal sealed class DiffLensCell
     {
         Detail = previous.Detail;
         HorizontalScroll = previous.HorizontalScroll;
+        if (Entry.Image != null)
+        {
+            var unchanged = previous.Entry.Image != null && Entry.Snapshot == previous.Entry.Snapshot;
+            IsReviewed = unchanged && previous.IsReviewed;
+            if (unchanged)
+                ShowOld = previous.ShowOld;
+            return;
+        }
         IsReviewed = previous.IsReviewed && Entry.File != null && previous.Entry.File != null &&
             Entry.File.CanEdit == previous.Entry.File.CanEdit &&
             m_baseline == previous.m_baseline && m_working == previous.m_working;
@@ -111,7 +128,7 @@ internal sealed class DiffLensFolder(string name)
     public Rect Bounds { get; set; }
     public int FileCount => Files.Count + Folders.Sum(folder => folder.FileCount);
     public IEnumerable<DiffLensFolder> Descendants => new[] { this }.Concat(Folders.SelectMany(folder => folder.Descendants));
-    public IEnumerable<DiffLensCell> ReviewableFiles => Descendants.SelectMany(folder => folder.Files).Where(cell => cell.Entry.File != null);
+    public IEnumerable<DiffLensCell> ReviewableFiles => Descendants.SelectMany(folder => folder.Files).Where(cell => cell.Entry.HasPreview);
     public bool IsReviewed => ReviewableFiles.Any() && ReviewableFiles.All(cell => cell.IsReviewed);
 
     public void MarkReviewed()

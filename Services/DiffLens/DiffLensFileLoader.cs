@@ -77,8 +77,7 @@ internal sealed partial class DiffLensFileLoader
             try
             {
                 baselines.TryGetValue(change.OldPath ?? relative, out var baseline);
-                var file = await LoadFileAsync(snapshot.Root, snapshot.MergeBase, snapshot.Changes, relative, baseline, baselineProvided: true);
-                entries.Add(new DiffLensEntry(file.RelativePath, file, null, status));
+                entries.Add(await LoadWorkingEntryAsync(snapshot.Root, snapshot.MergeBase, relative, baseline, status));
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
@@ -131,8 +130,7 @@ internal sealed partial class DiffLensFileLoader
             try
             {
                 var baseline = baselines.GetValueOrDefault(changes.GetValueOrDefault(relative, relative));
-                var file = await LoadFileAsync(root, revision, [], relative, baseline, baselineProvided: true);
-                entries.Add(new DiffLensEntry(relative, file, null));
+                entries.Add(await LoadWorkingEntryAsync(root, revision, relative, baseline));
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
             {
@@ -184,6 +182,24 @@ internal sealed partial class DiffLensFileLoader
         var empty = Path.GetTempFileName();
         try { return (await RunAsync(root, "hash-object", "-w", "-t", "tree", "--", empty)).Trim(); }
         finally { File.Delete(empty); }
+    }
+
+    private static bool IsImage(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".png" or ".tif" or ".tiff";
+
+    private async Task<DiffLensEntry> LoadWorkingEntryAsync(string root, string revision, string relative, byte[] before, char status = '\0')
+    {
+        if (!IsImage(relative))
+        {
+            var file = await LoadFileAsync(root, revision, [], relative, before, baselineProvided: true);
+            return new DiffLensEntry(file.RelativePath, file, null, status);
+        }
+
+        var path = ResolveEditablePath(root, relative);
+        var after = File.Exists(path) ? await File.ReadAllBytesAsync(path, m_cancellation) : null;
+        if (before == null && after == null)
+            throw new FileNotFoundException("File is absent from both the branch base and working tree.", path);
+        return new DiffLensEntry(relative, null, null, status, new DiffLensImage(before, after));
     }
 
     private async Task<DiffLensFile> LoadFileAsync(string root, string mergeBase, (string OldPath, string NewPath, char Status)[] changes, string path,

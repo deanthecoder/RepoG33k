@@ -21,9 +21,25 @@ namespace ReviewG33k.Services.DiffLens;
 internal sealed record DiffLensChangeSet(string Root, string BaseRevision, IReadOnlyList<DiffLensEntry> Entries);
 
 /// <summary>
-/// Describes either an editable text snapshot or a visible unsupported change.
+/// Describes a text snapshot, image pair or unsupported change.
 /// </summary>
 /// <remarks>
 /// The Git status remains available even when a preview cannot be loaded.
 /// </remarks>
-internal sealed record DiffLensEntry(string Path, DiffLensFile File, string Error, char ChangeStatus = '\0');
+internal sealed record DiffLensEntry(string Path, DiffLensFile File, string Error, char ChangeStatus = '\0', DiffLensImage Image = null)
+{
+    public bool HasPreview => File != null || Image != null;
+    public (string Baseline, string Working) Snapshot => Image?.Hashes ?? (File?.Baseline, File?.WorkingText);
+}
+
+/// <summary>
+/// Keeps the original blobs so switching versions never rereads the working tree.
+/// </summary>
+internal sealed record DiffLensImage(byte[] Old, byte[] New)
+{
+    public (string, string) Hashes { get; } = (Hash(Old), Hash(New));
+    public bool CanToggle => Old != null && New != null;
+
+    private static string Hash(byte[] bytes) =>
+        bytes == null ? null : System.Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+}
